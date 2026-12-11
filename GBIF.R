@@ -1,27 +1,30 @@
 
 ######################################################################################################
-#######################DESCARGAR Y CURAR DATOS DE GBIF################################################
+####################### DOWNLOAD AND CURATE GBIF DATA ################################################
 ######################################################################################################
 
-#Para leer la lista de un CSV:
+library(readxl) # To read the list
+setwd("path/to/your/working_directory")
 
-setwd("C:/Users/DAVID COLLADO/Desktop/Doctorado/AA R")
-
-datos<- read.csv("Listado de los NNT de la Península Ibérica.csv")
+library(readxl)
+datos <- read_xlsx("your_species_list.xlsx", sheet = 1)
 species_list <- datos[, 1, drop = FALSE]
 View(species_list)
 
+### REPEAT WITH NATIVES
+nativas <- read_xlsx("your_species_list.xlsx", sheet = 2)
+nativas <- nativas[-c(93), ]
+species_list <- nativas[, 1, drop = FALSE]
 
 # =========================================================
-# 1. Resolver nombres contra el backbone de GBIF
-#    (incluye sinónimos automáticamente)
+# 1. Resolve names against the GBIF backbone
+# (automatically includes synonyms)
 # =========================================================
-
 library(rgbif)
 
 taxa <- name_backbone_checklist(species_list)
 
-# Ver resultados
+# View results
 print(taxa[, c(
   "verbatim_name",
   "scientificName",
@@ -30,171 +33,127 @@ print(taxa[, c(
 )])
 
 # =========================================================
-# 2. Obtener las claves aceptadas
+# 2. Obtain accepted keys
 # =========================================================
-
 library(dplyr)
 
 taxon_keys <- taxa %>%
   pull(usageKey) %>%
-  unique()                  #Elimina duplicados de finalKey que llevaría a descargar dos veces lo mismo
+  unique() # Removes duplicate finalKeys that would lead to downloading the same data twice
 
 print(taxon_keys)
 
 # =========================================================
-# 3. Crear descarga GBIF
-#    - España
-#    - excluye islas (esto hay que hacerlo en QGIS)
-#    - excluye fósiles
-#    - excluye living specimens
+# 3. Create GBIF download
+# - Spain
+# - excludes fossils
+# - excludes living specimens
 # =========================================================
-#pred() y pred_in() son funciones de rgbif que sirven para construir predicados de filtrado en las descargas de GBIF
-#Un “predicado” simplemente significa:  una condición que deben cumplir los registros.
+# pred() and pred_in() are rgbif functions used to build filtering predicates for GBIF downloads
+# A "predicate" simply means: a condition that records must meet.
 
-# fill in your gbif.org credentials 
-user <- "davidchz2002" # your gbif.org username 
-pwd <- "David3742" # your gbif.org password
-email <- "david.colladoh@uah.es" # your email 
+# fill in your gbif.org credentials
+user <- "your_gbif_username"
+pwd <- "your_gbif_password"
+email <- "your_email@example.com"
 
-download_key <- occ_download(  #funcion de rGBIF para solicitar una descarga de datos de ocurrencias
+download_key <- occ_download( # rgbif function to request an occurrence data download
+  # Taxa
+  pred_in("taxonKey", taxon_keys), # Unlike pred, pred_in is used when you want multiple possible values
   
-  # Taxones
-  pred_in("taxonKey", taxon_keys), #A diferencia de pred, pred_in se usa cuando quieres varios valores posibles
-  
-  # España
+  # Spain
   pred("country", "ES"),
   
-  # Solo registros con coordenadas
+  # Only records with coordinates
   pred("hasCoordinate", TRUE),
   
-  # Excluir coordenadas sospechosas
+  # Exclude suspicious coordinates
   pred("hasGeospatialIssue", FALSE),
   
-  # Excluir fósiles
+  # Exclude fossils
   pred_not(pred("basisOfRecord", "FOSSIL_SPECIMEN")),
   
-  # Excluir jardines botánicos, zoos, colecciones vivas
+  # Exclude botanical gardens, zoos, living collections
   pred_not(pred("basisOfRecord", "LIVING_SPECIMEN")),
-  # Excluir iNaturalist
-  pred_not(pred(
-    "datasetKey",
-    "50c9509d-22c7-4a22-a47d-8c48425ef4a7"
-  )),
-  
-  # Excluir Pl@ntNet observations
-  pred_not(pred(
-    "datasetKey",
-    "7a3679ef-5582-4aaa-81f0-8c2545cafc81"
-  )),
-  
-  # Excluir Pl@ntNet auto-ID
-  pred_not(pred(
-    "datasetKey",
-    "14d5676a-2c54-4f94-9023-1e8dcd822aa0"
-  )),
   
   format = "SIMPLE_CSV",
-  
-  user=user,pwd=pwd,email=email)
-
+  user = user, pwd = pwd, email = email
+)
 
 # =========================================================
-# 6. Importar datos descargados
+# 6. Import downloaded data
 # =========================================================
 library(readxl)
-mis_datos <- read_excel("C:/Users/DAVID COLLADO/Desktop/Doctorado/Registros de presencia/Registros GBIF/GBIF.xlsx")
-View(GBIF)
+gbif_data <- read_xlsx("path/to/your/downloaded_exotics_file.xlsx")
 
-gbif_data <- mis_datos
+### TO REPEAT WITH NATIVES
+gbif_data <- read.delim("path/to/your/downloaded_natives_file.csv", sep = "\t", quote = "", header = TRUE)
 
 # =========================================================
-# 7. Limpiar coordenadas
-#    - centroides
-#    - mar
-#    - capitales
-#    - instituciones
-#    - coordenadas 0,0
+# 7. Clean coordinates
+# - centroids
+# - sea
+# - capitals
+# - 0,0 coordinates
 # =========================================================
-
 library(dplyr)
 library(CoordinateCleaner)
 
 # =========================================================
-# Convertir coordenadas a numéricas
+# Convert coordinates to numeric
 # =========================================================
-
 gbif_data <- gbif_data %>%
-  
   mutate(
-    
     decimalLongitude = as.numeric(
       gsub(",", ".", decimalLongitude)
     ),
-    
     decimalLatitude = as.numeric(
       gsub(",", ".", decimalLatitude)
     )
-    
   )
 
 # =========================================================
-# Eliminar coordenadas imposibles
+# Remove impossible coordinates
 # =========================================================
-
 gbif_data <- gbif_data %>%
-  
   filter(
-    
     !is.na(decimalLongitude),
     !is.na(decimalLatitude),
-    
     decimalLatitude >= -90,
     decimalLatitude <= 90,
-    
     decimalLongitude >= -180,
     decimalLongitude <= 180
-    
   )
 
 # =========================================================
-# Ahora sí: limpiar coordenadas
+# Clean coordinates (centroids, sea, zeros, institutions...)
 # =========================================================
-
 clean_flags <- clean_coordinates(
-  
   x = gbif_data,
-  
   lon = "decimalLongitude",
   lat = "decimalLatitude",
-  
   species = "species",
-  
   tests = c(
     "centroids",
     "seas",
     "zeros",
-    "equal"
+    "equal",
+    "institutions"
   )
 )
 
-# Mantener solo registros válidos
-
+# =========================================================
+# 8. Keep only valid records
+# =========================================================
 gbif_clean <- clean_flags %>%
   filter(.summary == TRUE)
 
 # =========================================================
-# 8. Conservar solo registros válidos
+# 9. Export clean CSV
 # =========================================================
-
-gbif_clean <- clean_flags %>%
-  filter(.summary == TRUE)
-
-# =========================================================
-# 9. Exportar CSV limpio
-# =========================================================
-
 write.csv(
   gbif_clean,
-  "GBIF_registros_limpios.csv",
+  "your_output_filename.csv",
   row.names = FALSE
 )
+
