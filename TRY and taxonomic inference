@@ -1,0 +1,499 @@
+library(readr)
+library(dplyr)
+library(stringi)
+library(tidyr)
+library(writexl)
+library(readxl)
+
+data <- read_xlsx("directory/TablaTRY.xlsx")
+
+# 1. Prepare numeric values and clean units
+data <- data %>%
+  mutate(
+    Valor_Num = suppressWarnings(as.numeric(stri_replace_all_fixed(OrigValueStr, ",", "."))),
+    Unidad_Limpia = trimws(OrigUnitStr)
+  )
+
+# 2. Standardize the 4 numeric traits + assign a common Unidad_Estandar
+data <- data %>%
+  mutate(
+    Valor_Estandar = case_when(
+      # --- TRAIT 4: Stem specific density (all to g/cm3) ---
+      TraitID == 4 & Unidad_Limpia %in% c("kg m-3", "kg/m3", "g/dm3", "mg/cm3") ~ Valor_Num / 1000,
+      TraitID == 4 ~ Valor_Num,
+      
+      # --- TRAIT 26: Seed dry mass (all to mg) ---
+      TraitID == 26 & Unidad_Limpia == "g" ~ Valor_Num * 1000,
+      TraitID == 26 & Unidad_Limpia == "1/kg" ~ 1000000 / Valor_Num,
+      TraitID == 26 & Unidad_Limpia == "1/g" ~ 1000 / Valor_Num,
+      TraitID == 26 & Unidad_Limpia == "1/pound" ~ 453592.37 / Valor_Num,
+      TraitID == 26 ~ Valor_Num,
+      
+      # --- TRAIT 3117: SLA (all to mm2/mg) ---
+      TraitID == 3117 & Unidad_Limpia %in% c("mm2/mg", "mm2 mg-1", "mm2mg-1", "mm2 / mg", "m2 kg-1", "m2/kg", "m2 / kg") ~ Valor_Num,
+      TraitID == 3117 & Unidad_Limpia %in% c("SLA cm2/g", "cm2/g", "cm2 g-1", "cm2/ g", "cm^2 g^-1", "cm2.g-1") ~ Valor_Num / 10,
+      TraitID == 3117 & Unidad_Limpia %in% c("m2/g", "m2.g-1") ~ Valor_Num * 1000,
+      TraitID == 3117 & Unidad_Limpia == "mm2/g" ~ Valor_Num / 1000,
+      TraitID == 3117 & Unidad_Limpia %in% c("g m-2", "g/m2") ~ 1000 / Valor_Num,
+      TraitID == 3117 & Unidad_Limpia == "g/cm2" ~ 0.1 / Valor_Num,
+      TraitID == 3117 & Unidad_Limpia == "mg/cm2" ~ 100 / Valor_Num,
+      
+      # --- TRAIT 4494: Hydraulic vulnerability P50 (all to negative MPa) ---
+      TraitID == 4494 ~ -abs(Valor_Num),
+      
+      # --- Rest (categorical) ---
+      TRUE ~ NA_real_
+    ),
+    Unidad_Estandar = case_when(
+      TraitID == 4 ~ "g/cm3",
+      TraitID == 26 ~ "mg",
+      TraitID == 3117 ~ "mm2/mg",
+      TraitID == 4494 ~ "MPa",
+      TRUE ~ "Categorico"
+    )
+  )
+
+# Possibilities for trait 28
+lista_trait_28 <- data %>%
+  filter(TraitID == 28) %>%
+  count(TraitName, DataName, OrigValueStr, sort = TRUE)
+print(lista_trait_28, n = 1000)
+
+# 3. Calculate MEAN for the 4 numeric traits and MODE for the categorical trait
+# 3.1. Calculate MEAN only for the 4 numeric traits
+numericas_media <- data %>%
+  filter(Unidad_Estandar != "Categorico") %>%
+  group_by(AccSpeciesID, AccSpeciesName, TraitID, TraitName, Unidad_Estandar) %>%
+  summarise(
+    Valor = as.character(mean(Valor_Estandar, na.rm = TRUE)),
+    N_datos = n(),
+    .groups = "drop"
+  )
+
+# 3.2. Keep ALL categorical rows as they appear in 'data'
+categoricas_intactas <- data %>%
+  filter(Unidad_Estandar == "Categorico") %>%
+  mutate(
+    Valor = OrigValueStr,
+    N_datos = 1L
+  ) %>%
+  select(AccSpeciesID, AccSpeciesName, TraitID, TraitName, Unidad_Estandar, Valor, N_datos)
+
+# 3.3. Merge both parts into the final table
+data_final <- bind_rows(numericas_media, categoricas_intactas)
+
+patron_valido <- "animal|zoochor|dysochor|bird|ant|mammal|eaten|carried|crust|bos taurus|iridomyrmex|meliphaga|wind|anem|meteorochor|blown|water|hydrochor|float|unassisted|barochor|autochor|drop|hemerochor|ethelochor|commerce|human|anthropo"
+
+data_final <- data_final %>%
+  filter(
+    TraitID != 28 | (TraitID == 28 & grepl(patron_valido, Valor, ignore.case = TRUE))
+  )
+
+library(dplyr)
+
+# 3.4. Function to calculate the mode
+obtener_moda <- function(x) {
+  x <- na.omit(x)
+  if (length(x) == 0) return(NA_character_)
+  ux <- unique(x)
+  ux[which.max(tabulate(match(x, ux)))]
+}
+
+# 3.5. Unify equivalent categories and calculate the MODE of Trait 28 per species
+trait_28_moda <- data_final %>%
+  filter(TraitID == 28) %>%
+  mutate(
+    Valor_Clean = case_when(
+      grepl("animal|zoochor|dysochor|bird|ant|mammal|eaten|carried|crust|bos taurus|iridomyrmex|meliphaga", Valor, ignore.case = TRUE) ~ "animal",
+      grepl("wind|anem|meteorochor|blown", Valor, ignore.case = TRUE) ~ "wind",
+      grepl("water|hydrochor|float", Valor, ignore.case = TRUE) ~ "water",
+      grepl("unassisted|barochor|autochor|drop", Valor, ignore.case = TRUE) ~ "unassisted",
+      grepl("hemerochor|ethelochor|commerce|human|anthropo", Valor, ignore.case = TRUE) ~ "human",
+      TRUE ~ tolower(trimws(Valor))
+    )
+  ) %>%
+  group_by(AccSpeciesID, AccSpeciesName, TraitID, TraitName, Unidad_Estandar) %>%
+  summarise(
+    Valor = obtener_moda(Valor_Clean),
+    N_datos = n(),
+    .groups = "drop"
+  )
+
+# 3.6. Replace the old Trait 28 in data_final with the mode summary
+data_final <- data_final %>%
+  filter(TraitID != 28) %>%
+  bind_rows(trait_28_moda)
+
+# 4. Transform to wide format (1 row per species, 1 column per variable)
+tabla_matriz <- data_final %>%
+  # Create a clear column name combining the trait name and its unit
+  mutate(
+    Nombre_Columna = if_else(
+      Unidad_Estandar == "Categorico",
+      TraitName,
+      paste0(TraitName, " (", Unidad_Estandar, ")")
+    )
+  ) %>%
+  # Select only species, variable name, and value
+  select(AccSpeciesID, AccSpeciesName, Nombre_Columna, Valor) %>%
+  # Pivot to columns
+  pivot_wider(
+    names_from = Nombre_Columna,
+    values_from = Valor
+  )
+
+# 5. Change decimal point to comma in the 4 numeric traits
+tabla_matriz <- tabla_matriz %>%
+  mutate(across(-c(AccSpeciesID, AccSpeciesName, `Dispersal syndrome`), ~ gsub("\\.", ",", as.character(.x))))
+
+# 6. Export final matrix to Excel with decimal comma
+write_xlsx(tabla_matriz, "directory/matriz_traits.xlsx")
+
+### P50 with XFT:
+P50 <- read_csv("directory/XFT.csv")
+
+especies_objetivo <- c(
+  "Acacia dealbata", "Acacia melanoxylon", "Acacia saligna", "Acer negundo", 
+  "Aesculus hippocastanum", "Ailanthus altissima", "Alnus cordata", "Broussonetia papyrifera", 
+  "Cedrus atlantica", "Chamaecyparis lawsoniana", "Elaeagnus angustifolia", "Eucalyptus camaldulensis", 
+  "Eucalyptus globulus", "Eucalyptus gomphocephala", "Eucalyptus nitens", "Eucalyptus viminalis", 
+  "Gleditsia triacanthos", "Hesperocyparis arizonica", "Larix decidua", "Leucaena leucocephala", 
+  "Melia azedarach", "Myoporum laetum", "Nicotiana glauca", "Parkinsonia aculeata", 
+  "Picea abies", "Pinus canariensis", "Pinus radiata", "Platanus hispanica", 
+  "Platanus orientalis", "Populus canadensis", "Populus deltoides", "Prunus cerasifera", 
+  "Prunus laurocerasus", "Pseudotsuga menziesii", "Quercus rubra", "Robinia pseudoacacia", 
+  "Salix babylonica", "Schinus molle", "Tamarix parviflora", "Ulmus pumila", 
+  "Vachellia farnesiana"
+)
+
+datos_filtrados <- P50 %>%
+  filter(trimws(binomial_gnr) %in% especies_objetivo)
+
+# Calculate the mean P50 per species
+resumen_p50 <- datos_filtrados %>%
+  mutate(
+    Especie = trimws(binomial_gnr),
+    P50 = as.numeric(P50) # Ensures R reads P50 as numeric
+  ) %>%
+  group_by(binomial_gnr) %>%
+  summarise(
+    Media_P50 = mean(P50, na.rm = TRUE), # Calculates the mean ignoring empty cells (NA)
+    N_datos = sum(!is.na(P50)),          # Optional: counts how many valid data points were used
+    .groups = "drop"
+  )
+
+# View the new table in the R console
+print(resumen_p50)
+
+# Save the new table to an Excel file
+write_xlsx(resumen_p50, "directory/media_p50_por_especie.xlsx")
+
+### Wood density with GWDD:
+WD <- read_csv("directory/GWDD.csv")
+datos_filtrados2 <- WD %>% filter(trimws(species) %in% especies_objetivo)
+densidad <- datos_filtrados2 %>% select(species, wsg_est_trunk)
+
+# Fill gaps
+library(dplyr)
+
+# 1. Load the official TRY species table
+# If you haven't downloaded it yet, try downloading it:
+if (!file.exists("directory/TryAccSpecies.txt")) {
+  download.file("https://try-db.org", "directory/TryAccSpecies.txt", mode = "wb")
+}
+
+try_sp <- read.delim("directory/TryAccSpecies.txt", sep = "\t", header = TRUE, quote = "", stringsAsFactors = FALSE)
+
+# Ensure standard names in the first 3 columns
+names(try_sp)[1:3] <- c("AccSpeciesID", "AccSpeciesName", "ObsNum")
+try_sp$ObsNum <- as.numeric(try_sp$ObsNum)
+
+# 2. Table with the closest phylogenetic relatives in TRY (ordered from closest to furthest)
+# Includes exact taxonomic synonyms used by TRY (e.g., Cupressus arizonica, Acacia farnesiana)
+parientes_cercanos <- tribble(
+  ~Especie_Objetivo, ~Ranking, ~Sustituta_TRY,
+  "Alnus cordata", 1, "Alnus glutinosa",
+  "Alnus cordata", 2, "Alnus incana",
+  "Alnus cordata", 3, "Alnus viridis",
+  "Gleditsia triacanthos", 1, "Gleditsia aquatica",
+  "Gleditsia triacanthos", 2, "Gleditsia sinensis",
+  "Gleditsia triacanthos", 3, "Gymnocladus dioicus",
+  "Hesperocyparis arizonica", 1, "Cupressus arizonica", # Same taxon in TRY
+  "Hesperocyparis arizonica", 2, "Cupressus lusitanica",
+  "Hesperocyparis arizonica", 3, "Cupressus sempervirens",
+  "Leucaena leucocephala", 1, "Leucaena diversifolia",
+  "Leucaena leucocephala", 2, "Leucaena pulverulenta",
+  "Leucaena leucocephala", 3, "Desmanthus illinoensis",
+  "Parkinsonia aculeata", 1, "Parkinsonia florida",
+  "Parkinsonia aculeata", 2, "Parkinsonia microphylla",
+  "Parkinsonia aculeata", 3, "Cercidium floridum",
+  "Salix babylonica", 1, "Salix alba",
+  "Salix babylonica", 2, "Salix fragilis",
+  "Salix babylonica", 3, "Salix caprea",
+  "Tamarix parviflora", 1, "Tamarix gallica",
+  "Tamarix parviflora", 2, "Tamarix ramosissima",
+  "Tamarix parviflora", 3, "Tamarix chinensis",
+  "Vachellia farnesiana", 1, "Acacia farnesiana", # Same taxon in TRY
+  "Vachellia farnesiana", 2, "Acacia tortilis",
+  "Vachellia farnesiana", 3, "Acacia karroo"
+)
+
+
+
+
+
+
+
+
+
+
+# 1. Install and load libraries
+install.packages(c("BIEN", "dplyr", "writexl"))
+library(BIEN)
+library(dplyr)
+library(writexl)
+library(tidyr)
+
+# 1. Equivalence table (Target species -> Valid Species and Genus in BIEN)
+mapa_especies <- tibble(
+  Especie_Original = c(
+    "Alnus cordata", "Gleditsia triacanthos", "Hesperocyparis arizonica",
+    "Leucaena leucocephala", "Parkinsonia aculeata", "Salix babylonica",
+    "Tamarix parviflora", "Vachellia farnesiana"
+  ),
+  Especie_BIEN = c(
+    "Alnus cordata", "Gleditsia triacanthos", "Cupressus arizonica",
+    "Leucaena leucocephala", "Parkinsonia aculeata", "Salix babylonica",
+    "Tamarix parviflora", "Acacia farnesiana"
+  ),
+  Genero_BIEN = c(
+    "Alnus", "Gleditsia", "Cupressus", "Leucaena",
+    "Parkinsonia", "Salix", "Tamarix", "Acacia"
+  )
+)
+
+rasgos_bien <- c(
+  "leaf area per leaf dry mass", # SLA
+  "seed mass",                   # Seed dry mass
+  "stem wood density"            # Wood density
+)
+
+# 2. Download the 3 traits for the 8 genera in a single call
+raw_gen <- BIEN_trait_traitbygenus(
+  genus = unique(mapa_especies$Genero_BIEN),
+  trait = rasgos_bien
+) %>%
+  mutate(
+    valor = suppressWarnings(as.numeric(trait_value)),
+    Genero_BIEN = sub(" .*", "", scrubbed_species_binomial)
+  ) %>%
+  filter(!is.na(valor))
+
+# 3. Calculate means by Species and by Genus (never moving up to Family)
+m_sp <- raw_gen %>%
+  filter(scrubbed_species_binomial %in% mapa_especies$Especie_BIEN) %>%
+  group_by(Especie_BIEN = scrubbed_species_binomial, trait_name, unit) %>%
+  summarise(val_sp = mean(valor), .groups = "drop")
+
+m_gen <- raw_gen %>%
+  group_by(Genero_BIEN, trait_name, unit) %>%
+  summarise(val_gen = mean(valor), .groups = "drop")
+
+# 4. Merge: Species -> Genus -> Warning if missing
+tabla_precisa <- mapa_especies %>%
+  crossing(trait_name = rasgos_bien) %>%
+  left_join(m_sp, by = c("Especie_BIEN", "trait_name")) %>%
+  left_join(m_gen, by = c("Genero_BIEN", "trait_name")) %>%
+  mutate(
+    valor_final = coalesce(val_sp, val_gen),
+    unidad = coalesce(unit.x, unit.y),
+    nivel = case_when(
+      !is.na(val_sp) ~ "Species",
+      !is.na(val_gen) ~ "Genus",
+      TRUE ~ "Falta (revisar género hermano)"
+    )
+  ) %>%
+  select(Especie_Original, trait_name, valor_final, unidad, nivel)
+
+print(tabla_precisa, n = 24)
+
+
+library(BIEN)
+library(dplyr)
+
+# Strict ranking at the species level for Schinus molle
+candidatos_sla_schinus <- tribble(
+  ~Ranking, ~Especie_Candidata,
+  # 1. Target species and direct synonym
+  1,        "Schinus molle"
+)
+
+# Download only SLA ("leaf area per leaf dry mass")
+sla_schinus_bien <- BIEN_trait_traitbyspecies(
+  species = candidatos_sla_schinus$Especie_Candidata,
+  trait   = "leaf area per leaf dry mass"
+) %>%
+  mutate(valor = suppressWarnings(as.numeric(trait_value))) %>%
+  filter(!is.na(valor)) %>%
+  inner_join(candidatos_sla_schinus, by = c("scrubbed_species_binomial" = "Especie_Candidata")) %>%
+  group_by(Ranking, scrubbed_species_binomial, unit) %>%
+  summarise(
+    Media_SLA = mean(valor, na.rm = TRUE),
+    SD_SLA    = sd(valor, na.rm = TRUE),
+    N_datos   = n(),
+    .groups   = "drop"
+  ) %>%
+  arrange(Ranking)
+
+print(sla_schinus_bien)
+
+library(dplyr)
+library(readr)
+library(stringr)
+
+
+
+# 1. Load and clean XFT
+P50_raw <- read_csv("directory/XFT.csv")
+
+P50_clean <- P50_raw %>%
+  mutate(
+    especie_xft = trimws(binomial_gnr),
+    genero_xft  = word(especie_xft, 1), # Extracts the genus
+    P50_num     = suppressWarnings(as.numeric(P50))
+  ) %>%
+  filter(!is.na(P50_num), !is.na(genero_xft))
+
+# (Recommended) Filter only stem measurements if 'Organ' column exists:
+# P50_clean <- P50_clean %>% filter(tolower(Organ) == "stem")
+
+# 2. Calculate the mean and N per genus across the ENTIRE XFT file
+medias_genero <- P50_clean %>%
+  group_by(genero_xft) %>%
+  summarise(
+    Media_P50_Gen  = mean(P50_num, na.rm = TRUE),
+    SD_P50_Gen     = sd(P50_num, na.rm = TRUE),
+    N_registros    = n(),
+    N_especies     = n_distinct(especie_xft),
+    .groups        = "drop"
+  )
+
+# 3. Phylogenetic ranking by genus for the 5 species
+ranking_generos <- tribble(
+  ~Especie_Objetivo,       ~Ranking, ~Genero_Candidato,
+  
+  # --- 1. LEUCAENA LEUCOCEPHALA (Fabaceae - Mimosoid Clade) ---
+  "Leucaena leucocephala", 1,        "Leucaena",
+  "Leucaena leucocephala", 2,        "Desmanthus",
+  "Leucaena leucocephala", 3,        "Prosopis",
+  "Leucaena leucocephala", 4,        "Neltuma",        # Recent synonym of Prosopis
+  "Leucaena leucocephala", 5,        "Mimosa",
+  "Leucaena leucocephala", 6,        "Albizia",
+  "Leucaena leucocephala", 7,        "Inga",
+  "Leucaena leucocephala", 8,        "Enterolobium",
+  "Leucaena leucocephala", 9,        "Pithecellobium",
+  "Leucaena leucocephala", 10,       "Acacia",
+  
+  # --- 2. PARKINSONIA ACULEATA (Fabaceae - Caesalpinioideae) ---
+  "Parkinsonia aculeata",  1,        "Parkinsonia",
+  "Parkinsonia aculeata",  2,        "Cercidium",      # Former synonym of Parkinsonia
+  "Parkinsonia aculeata",  3,        "Delonix",
+  "Parkinsonia aculeata",  4,        "Caesalpinia",
+  "Parkinsonia aculeata",  5,        "Gleditsia",
+  "Parkinsonia aculeata",  6,        "Gymnocladus",
+  "Parkinsonia aculeata",  7,        "Senna",
+  "Parkinsonia aculeata",  8,        "Cassia",
+  "Parkinsonia aculeata",  9,        "Bauhinia",
+  "Parkinsonia aculeata",  10,       "Tamarindus",
+  
+  # --- 3. VACHELLIA FARNESIANA (Fabaceae - Mimosoid Clade) ---
+  "Vachellia farnesiana",  1,        "Vachellia",
+  "Vachellia farnesiana",  2,        "Acacia",
+  "Vachellia farnesiana",  3,        "Senegalia",
+  "Vachellia farnesiana",  4,        "Prosopis",
+  "Vachellia farnesiana",  5,        "Neltuma",
+  "Vachellia farnesiana",  6,        "Albizia",
+  "Vachellia farnesiana",  7,        "Mimosa",
+  "Vachellia farnesiana",  8,        "Inga",
+  "Vachellia farnesiana",  9,        "Enterolobium",
+  "Vachellia farnesiana",  10,       "Pithecellobium",
+  
+  # --- 4. GLEDITSIA TRIACANTHOS (Fabaceae - Subfamily Caesalpinioideae, Umtiza clade) ---
+  "Gleditsia triacanthos", 1,        "Gleditsia",
+  "Gleditsia triacanthos", 2,        "Gymnocladus",    # Closest sister genus
+  "Gleditsia triacanthos", 3,        "Ceratonia",
+  "Gleditsia triacanthos", 4,        "Parkinsonia",
+  "Gleditsia triacanthos", 5,        "Cercidium",
+  "Gleditsia triacanthos", 6,        "Delonix",
+  "Gleditsia triacanthos", 7,        "Caesalpinia",
+  "Gleditsia triacanthos", 8,        "Senna",
+  "Gleditsia triacanthos", 9,        "Cassia",
+  "Gleditsia triacanthos", 10,       "Bauhinia",
+  
+  # --- 5. TAMARIX PARVIFLORA (Family Tamaricaceae -> Order Caryophyllales) ---
+  "Tamarix parviflora",    1,        "Tamarix",
+  "Tamarix parviflora",    2,        "Myricaria",      # Sister genus in Tamaricaceae
+  "Tamarix parviflora",    3,        "Reaumuria",      # Another genus in Tamaricaceae
+  "Tamarix parviflora",    4,        "Frankenia",      # Sister family (Frankeniaceae)
+  "Tamarix parviflora",    5,        "Limonium",       # Plumbaginaceae (same Caryophyllales clade)
+  "Tamarix parviflora",    6,        "Plumbago",
+  "Tamarix parviflora",    7,        "Atriplex",       # Halophytes/xerophytes of Caryophyllales
+  "Tamarix parviflora",    8,        "Haloxylon",
+  "Tamarix parviflora",    9,        "Salsola",
+  "Tamarix parviflora",    10,       "Simmondsia"
+)
+
+# 4. View ALL genera from the list that have data in XFT
+todos_disponibles <- ranking_generos %>%
+  inner_join(medias_genero, by = c("Genero_Candidato" = "genero_xft")) %>%
+  arrange(Especie_Objetivo, Ranking)
+
+print(todos_disponibles, n = 100)
+
+# 5. Automatically select the most closely related genus (lowest Ranking) with data
+seleccion_final <- todos_disponibles %>%
+  group_by(Especie_Objetivo) %>%
+  slice_min(order_by = Ranking, n = 1) %>%
+  ungroup()
+
+print(seleccion_final)
+
+
+
+
+
+
+
+
+library(BIEN)
+library(dplyr)
+
+# Genera ordered by phylogenetic proximity to Parkinsonia aculeata
+generos_sla <- c(
+  "Parkinsonia", "Cercidium",      # Own genus and synonym
+  "Delonix", "Caesalpinia"
+)
+
+# Download SLA from BIEN
+raw_sla <- BIEN_trait_traitbygenus(
+  genus = generos_sla,
+  trait = "leaf area per leaf dry mass"
+) %>%
+  mutate(
+    valor = suppressWarnings(as.numeric(trait_value)),
+    genero = sub(" .*", "", scrubbed_species_binomial)
+  ) %>%
+  filter(!is.na(valor))
+
+# Summary by genus (the standard unit in BIEN is m2 kg-1, equivalent to mm2 mg-1)
+resumen_sla_parkinsonia <- raw_sla %>%
+  group_by(genero, unit) %>%
+  summarise(
+    Media_SLA = mean(valor, na.rm = TRUE),
+    SD_SLA    = sd(valor, na.rm = TRUE),
+    N_datos   = n(),
+    N_sp      = n_distinct(scrubbed_species_binomial),
+    .groups   = "drop"
+  )
+
+print(resumen_sla_parkinsonia)
