@@ -1,0 +1,98 @@
+library(tidyverse)
+
+# Import the xlsx exported from QGIS (make sure it includes the ID and AxA columns)
+datos <- read_xlsx("directory/Habitats.xlsx")
+
+shannon_verdadero <- datos %>%
+  # 1. Group and sum areas by actual habitat type
+  group_by(ID, CODE_18) %>%
+  summarise(Area_Total_Habitat = sum(Area, na.rm = TRUE), .groups = "drop") %>%
+  
+  # 2. Exclude urban classes (1) and saltwater (52)
+  filter(!str_detect(as.character(CODE_18), "^1|^52")) %>%
+  
+  # 3. Calculate the dynamic REAL denominator per cell
+  # (This avoids using the A_nat field if it contained errors or QGIS offsets)
+  group_by(ID) %>%
+  mutate(Area_Total_Celda_Neta = sum(Area_Total_Habitat, na.rm = TRUE)) %>%
+  ungroup() %>%
+  
+  # 4. Calculate proportions while handling division by zero or inconsistent values
+  mutate(
+    p_i = ifelse(Area_Total_Celda_Neta > 0, Area_Total_Habitat / Area_Total_Celda_Neta, 0),
+    # Force the component to be 0 if p_i is greater than 1 or less than/equal to 0
+    parcial = ifelse(p_i > 0 & p_i <= 1, p_i * log(p_i), 0)
+  ) %>%
+  
+  # 5. Group by ID and collapse by applying the negative sign at the end
+  group_by(ID) %>%
+  summarise(Shannon_H = -sum(parcial, na.rm = TRUE))
+
+# 6. Create the template from 1 to 20358 so there are no gaps
+tabla_perfecta_excel <- data.frame(ID = 1:20358) %>%
+  left_join(shannon_verdadero, by = "ID") %>%
+  mutate(Shannon_H = replace_na(Shannon_H, 0))
+
+# 7. Export the corrected Excel file
+write_xlsx(tabla_perfecta_excel, "ShanonHabitats.xlsx")
+
+
+library(tidyverse)
+library(readxl)
+library(writexl)
+
+# 1. Import the original data from QGIS
+datos <- read_xlsx("directory/Habitats.xlsx")
+
+porcentajes_habitats <- datos %>%
+  # 2. Group and sum areas by ID and original Code (to clean QGIS duplicates)
+  group_by(ID, CODE_18) %>%
+  summarise(Area_Total_Habitat = sum(Area, na.rm = TRUE), .groups = "drop") %>%
+  
+  # 3. Classify CLC codes into your 5 macro-categories
+  mutate(
+    Macro_Habitat = case_when(
+      str_detect(as.character(CODE_18), "^1") ~ "Artificial",
+      str_detect(as.character(CODE_18), "^2") ~ "Agricola",
+      str_detect(as.character(CODE_18), "^31") ~ "Bosque",
+      str_detect(as.character(CODE_18), "^32|^33") ~ "Zonas_Abiertas",
+      str_detect(as.character(CODE_18), "^41|^51") ~ "Humedales",
+      TRUE ~ "Otros_Agua" 
+    )
+  ) %>%
+  
+  # 4. Sum the areas by the new macro-category within each cell
+  group_by(ID, Macro_Habitat) %>%
+  summarise(Area_Macro = sum(Area_Total_Habitat, na.rm = TRUE), .groups = "drop") %>%
+  
+  # 5. Calculate the denominator (Total Absolute Area of the Cell)
+  group_by(ID) %>%
+  mutate(Area_Total_Celda = sum(Area_Macro, na.rm = TRUE)) %>%
+  ungroup() %>%
+  
+  # 6. Calculate the percentage (0 to 100%) and the Area in km2
+  mutate(
+    Porcentaje = ifelse(Area_Total_Celda > 0, (Area_Macro / Area_Total_Celda) * 100, 0),
+    Area_km2 = Area_Macro
+  )
+
+# 7. Pivot the table to get separate columns for both Percentages and Areas in km2
+# We use pivot_wider with multiple columns in 'values_from' to generate clean suffixes in QGIS
+tabla_habitats_ancha <- porcentajes_habitats %>%
+  dplyr::select(ID, Macro_Habitat, Porcentaje, Area_km2) %>%
+  pivot_wider(
+    names_from = Macro_Habitat, 
+    values_from = c(Porcentaje, Area_km2),
+    names_sep = "_",
+    values_fill = 0 
+  )
+
+# 8. Ensure the complete template from 1 to 20358 to maintain spatial structure in QGIS
+tabla_perfecta_habitats <- data.frame(ID = 1:20358) %>%
+  left_join(tabla_habitats_ancha, by = "ID") %>%
+  # Replace NAs with 0 in all numeric columns created during the join
+  mutate(across(everything(), ~replace_na(., 0)))
+
+# 9. Export the final GIS-ready file
+setwd("directory")
+write_xlsx(tabla_perfecta_habitats, "PorcentajesYAreasHabitats.xlsx")
