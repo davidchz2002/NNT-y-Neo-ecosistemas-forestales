@@ -1,0 +1,43 @@
+
+library(terra)
+library(geodata)
+
+setwd("directory")
+
+# Mainland Spain
+esp <- ext(-9.5, 4.5, 36.0, 44.5)
+
+vars <- c(
+  "bdod",
+  "clay",
+  "cfvo",
+  "sand",
+  "silt",
+  "cec",
+  "nitrogen",
+  "soc",
+  "phh2o"
+)
+
+for(v in vars){
+  
+  cat("Procesando:", v, "\n")
+  
+  r <- geodata::soil_world(
+    var   = v,
+    depth = 15,      # corresponde a 5-15 cm
+    stat  = "mean",
+    path  = tempdir()
+  )
+  
+  r <- crop(r, esp)
+  
+  writeRaster(
+    r,
+    filename = file.path(
+      "Directory",
+      paste0(v, "_5-15cm.tif")
+    ),
+    overwrite = TRUE
+  )
+}
